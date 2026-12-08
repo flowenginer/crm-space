@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { ZERNIO_API_URL, isZernioPhoneNumberId, parseZernioTemplates } from "../_shared/zernio.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -21,6 +22,28 @@ interface MetaTemplate {
     date: number;
   };
   rejected_reason?: string;
+}
+
+// Canal oficial via Zernio: os templates vêm da API do Zernio (mesmo formato da Meta).
+async function fetchZernioTemplates(supabase: any, config: any): Promise<MetaTemplate[]> {
+  const { data: zc } = await supabase
+    .from('zernio_configs')
+    .select('api_key, account_id')
+    .eq('channel_id', config.channel_id)
+    .eq('is_active', true)
+    .maybeSingle();
+  if (!zc) throw new Error('Configuração do Zernio não encontrada para este canal');
+
+  const response = await fetch(
+    `${ZERNIO_API_URL}/whatsapp/templates?accountId=${encodeURIComponent(zc.account_id)}`,
+    { headers: { 'Authorization': `Bearer ${zc.api_key}` } },
+  );
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok || json?.success === false) {
+    const err = json?.error;
+    throw new Error((typeof err === 'string' ? err : err?.message) || `Zernio HTTP ${response.status}`);
+  }
+  return parseZernioTemplates(json) as MetaTemplate[];
 }
 
 serve(async (req) => {
@@ -75,54 +98,60 @@ serve(async (req) => {
       throw new Error('WABA ID not configured. Please update your Cloud API configuration.');
     }
 
-    console.log('[Meta Templates] Fetching templates for WABA:', config.waba_id);
+    let templates: MetaTemplate[];
+    if (isZernioPhoneNumberId(config.phone_number_id)) {
+      console.log('[Meta Templates] Fetching templates from Zernio for channel:', config.channel_id);
+      templates = await fetchZernioTemplates(supabase, config);
+    } else {
+      console.log('[Meta Templates] Fetching templates for WABA:', config.waba_id);
 
-    // Fetch templates from Meta Graph API
-    const response = await fetch(
-      `${GRAPH_API_URL}/${GRAPH_API_VERSION}/${config.waba_id}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`,
-      {
-        headers: {
-          'Authorization': `Bearer ${config.access_token}`,
-        },
+      // Fetch templates from Meta Graph API
+      const response = await fetch(
+        `${GRAPH_API_URL}/${GRAPH_API_VERSION}/${config.waba_id}/message_templates?fields=id,name,status,category,language,components,quality_score,rejected_reason&limit=100`,
+        {
+          headers: {
+            'Authorization': `Bearer ${config.access_token}`,
+          },
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        console.error('[Meta Templates] Error fetching templates:', result);
+      
+        const errorMessage = result.error?.message || 'Erro desconhecido';
+        const errorCode = result.error?.code;
+      
+        // Provide helpful error messages based on common error codes
+        let userMessage = errorMessage;
+        let suggestion = '';
+      
+        if (errorCode === 100 || errorMessage.includes('permission') || errorMessage.includes('Permission')) {
+          userMessage = 'Sem permissão para acessar templates da WhatsApp Business Account';
+          suggestion = 'Verifique se: 1) Seu token de acesso tem as permissões "whatsapp_business_management" e "business_management", 2) Você é admin ou proprietário da conta no Meta Business Suite, 3) O WABA ID está correto na configuração.';
+        } else if (errorCode === 190 || errorMessage.includes('access token') || errorMessage.includes('OAuthException')) {
+          userMessage = 'Token de acesso inválido ou expirado';
+          suggestion = 'Reconecte sua conta WhatsApp Business ou gere um novo token de acesso permanente no Meta for Developers.';
+        } else if (errorCode === 10 || errorMessage.includes('Application does not have permission')) {
+          userMessage = 'Aplicativo sem permissão para acessar esta conta';
+          suggestion = 'O aplicativo Meta precisa ter acesso concedido à sua WhatsApp Business Account. Vá até Meta Business Suite > Configurações > Parceiros e verifique as permissões.';
+        } else if (errorMessage.includes('does not exist') || errorMessage.includes('not found')) {
+          userMessage = 'WhatsApp Business Account não encontrada';
+          suggestion = 'Verifique se o WABA ID configurado está correto. Você pode encontrar o ID correto no Meta Business Suite.';
+        }
+      
+        const fullError = suggestion 
+          ? `${userMessage}. ${suggestion}` 
+          : userMessage;
+      
+        throw new Error(fullError);
       }
-    );
 
-    const result = await response.json();
+      console.log('[Meta Templates] Fetched templates count:', result.data?.length || 0);
 
-    if (!response.ok) {
-      console.error('[Meta Templates] Error fetching templates:', result);
-      
-      const errorMessage = result.error?.message || 'Erro desconhecido';
-      const errorCode = result.error?.code;
-      
-      // Provide helpful error messages based on common error codes
-      let userMessage = errorMessage;
-      let suggestion = '';
-      
-      if (errorCode === 100 || errorMessage.includes('permission') || errorMessage.includes('Permission')) {
-        userMessage = 'Sem permissão para acessar templates da WhatsApp Business Account';
-        suggestion = 'Verifique se: 1) Seu token de acesso tem as permissões "whatsapp_business_management" e "business_management", 2) Você é admin ou proprietário da conta no Meta Business Suite, 3) O WABA ID está correto na configuração.';
-      } else if (errorCode === 190 || errorMessage.includes('access token') || errorMessage.includes('OAuthException')) {
-        userMessage = 'Token de acesso inválido ou expirado';
-        suggestion = 'Reconecte sua conta WhatsApp Business ou gere um novo token de acesso permanente no Meta for Developers.';
-      } else if (errorCode === 10 || errorMessage.includes('Application does not have permission')) {
-        userMessage = 'Aplicativo sem permissão para acessar esta conta';
-        suggestion = 'O aplicativo Meta precisa ter acesso concedido à sua WhatsApp Business Account. Vá até Meta Business Suite > Configurações > Parceiros e verifique as permissões.';
-      } else if (errorMessage.includes('does not exist') || errorMessage.includes('not found')) {
-        userMessage = 'WhatsApp Business Account não encontrada';
-        suggestion = 'Verifique se o WABA ID configurado está correto. Você pode encontrar o ID correto no Meta Business Suite.';
-      }
-      
-      const fullError = suggestion 
-        ? `${userMessage}. ${suggestion}` 
-        : userMessage;
-      
-      throw new Error(fullError);
+      templates = result.data || [];
     }
-
-    console.log('[Meta Templates] Fetched templates count:', result.data?.length || 0);
-
-    const templates: MetaTemplate[] = result.data || [];
 
     // Sync templates to local database
     for (const template of templates) {

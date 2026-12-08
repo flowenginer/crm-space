@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { ZERNIO_API_URL, isZernioPhoneNumberId, normalizeZernioTemplateStatus, zernioTemplateComponents } from "../_shared/zernio.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -32,6 +33,40 @@ interface CreateTemplatePayload {
   category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION';
   components: TemplateComponent[];
   allow_category_change?: boolean;
+}
+
+// Canal oficial via Zernio: cria o template pela API do Zernio (que envia para a Meta).
+async function createZernioTemplate(supabase: any, config: any, payload: CreateTemplatePayload): Promise<any> {
+  const { data: zc } = await supabase
+    .from('zernio_configs')
+    .select('api_key, account_id')
+    .eq('channel_id', config.channel_id)
+    .eq('is_active', true)
+    .maybeSingle();
+  if (!zc) throw new Error('Configuração do Zernio não encontrada para este canal');
+
+  const body: Record<string, unknown> = {
+    accountId: zc.account_id,
+    name: payload.name,
+    category: payload.category,
+    language: payload.language,
+    components: zernioTemplateComponents(payload.components),
+  };
+  if (payload.allow_category_change !== undefined) body.allow_category_change = payload.allow_category_change;
+
+  const response = await fetch(`${ZERNIO_API_URL}/whatsapp/templates`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${zc.api_key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const json = await response.json().catch(() => ({}));
+  if (!response.ok || json?.success === false) {
+    console.error('[Meta Create Template] Zernio error:', response.status, json);
+    const err = json?.error;
+    throw new Error((typeof err === 'string' ? err : err?.error_user_msg || err?.message) || json?.message || `Zernio HTTP ${response.status}`);
+  }
+  const t = json?.template ?? json?.data ?? json;
+  return { id: t?.id ?? t?._id ?? null, status: t?.status, raw: json };
 }
 
 serve(async (req) => {
@@ -101,37 +136,43 @@ serve(async (req) => {
 
     console.log('[Meta Create Template] Creating template:', name, 'for WABA:', config.waba_id);
 
-    // Build request body
-    const templatePayload: any = {
-      name,
-      language,
-      category,
-      components,
-    };
+    let result: any;
+    if (isZernioPhoneNumberId(config.phone_number_id)) {
+      result = await createZernioTemplate(supabase, config, payload);
+    } else {
+      // Build request body
+      const templatePayload: any = {
+        name,
+        language,
+        category,
+        components,
+      };
 
-    if (allow_category_change !== undefined) {
-      templatePayload.allow_category_change = allow_category_change;
-    }
-
-    // Create template via Meta Graph API
-    const response = await fetch(
-      `${GRAPH_API_URL}/${GRAPH_API_VERSION}/${config.waba_id}/message_templates`,
-      {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${config.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(templatePayload),
+      if (allow_category_change !== undefined) {
+        templatePayload.allow_category_change = allow_category_change;
       }
-    );
 
-    const result = await response.json();
+      // Create template via Meta Graph API
+      const response = await fetch(
+        `${GRAPH_API_URL}/${GRAPH_API_VERSION}/${config.waba_id}/message_templates`,
+        {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${config.access_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(templatePayload),
+        }
+      );
 
-    if (!response.ok) {
-      console.error('[Meta Create Template] Error creating template:', result);
-      const errorMessage = result.error?.error_user_msg || result.error?.message || 'Failed to create template';
-      throw new Error(errorMessage);
+      result = await response.json();
+
+      if (!response.ok) {
+        console.error('[Meta Create Template] Error creating template:', result);
+        const errorMessage = result.error?.error_user_msg || result.error?.message || 'Failed to create template';
+        throw new Error(errorMessage);
+      }
+
     }
 
     console.log('[Meta Create Template] Template created:', result);
@@ -146,7 +187,7 @@ serve(async (req) => {
         name,
         language,
         category,
-        status: 'PENDING',
+        status: result?.status ? normalizeZernioTemplateStatus(result.status) : 'PENDING',
         components,
         last_synced_at: new Date().toISOString(),
       })
