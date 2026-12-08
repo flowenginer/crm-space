@@ -285,3 +285,59 @@ export function parseZernioAccounts(json: any): ZernioWhatsAppAccount[] {
     }))
     .filter((a) => a.id);
 }
+
+// -----------------------------------------------------
+// TEMPLATES (GET/POST /whatsapp/templates)
+// -----------------------------------------------------
+const TEMPLATE_STATUSES = ['APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'DISABLED'];
+
+// Status do Zernio/Meta -> status aceito pela tabela meta_message_templates.
+export function normalizeZernioTemplateStatus(status: unknown): string {
+  const s = String(status || '').toUpperCase();
+  if (TEMPLATE_STATUSES.includes(s)) return s;
+  if (s === 'IN_APPEAL') return 'PENDING';
+  if (s === 'PENDING_DELETION' || s === 'DELETED') return 'DISABLED';
+  return 'PENDING';
+}
+
+export interface ZernioTemplate {
+  id: string;
+  name: string;
+  status: string;
+  category: string;
+  language: string;
+  components: any[];
+  quality_score?: { score: string };
+  rejected_reason?: string;
+}
+
+export function parseZernioTemplates(json: any): ZernioTemplate[] {
+  const list: any[] = Array.isArray(json?.templates) ? json.templates
+    : Array.isArray(json?.data) ? json.data
+    : Array.isArray(json) ? json : [];
+  return list
+    .filter((t) => t?.name && t?.language)
+    .map((t) => ({
+      id: String(t.id ?? t._id ?? ''),
+      name: String(t.name),
+      status: normalizeZernioTemplateStatus(t.status),
+      category: String(t.category || 'UTILITY').toUpperCase(),
+      language: String(t.language),
+      components: Array.isArray(t.components) ? t.components : [],
+      quality_score: t.quality_score,
+      rejected_reason: t.rejected_reason ?? t.rejectedReason ?? undefined,
+    }));
+}
+
+// Componentes no formato do CRM (HEADER/BODY/QUICK_REPLY) -> formato do Zernio (minúsculo).
+export function zernioTemplateComponents(components: any[]): any[] {
+  return (components || []).map((c) => {
+    const out: Record<string, any> = { ...c };
+    if (c?.type) out.type = String(c.type).toLowerCase();
+    if (c?.format) out.format = String(c.format).toLowerCase();
+    if (Array.isArray(c?.buttons)) {
+      out.buttons = c.buttons.map((b: any) => ({ ...b, type: String(b?.type || '').toLowerCase() }));
+    }
+    return out;
+  });
+}

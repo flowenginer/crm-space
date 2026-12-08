@@ -11,6 +11,9 @@ import {
   zernioPhoneNumberId,
   zernioReceivedToCloudApiValue,
   zernioStatusToCloudApiValue,
+  normalizeZernioTemplateStatus,
+  parseZernioTemplates,
+  zernioTemplateComponents,
 } from '../zernio';
 
 describe('zernio phone number id', () => {
@@ -147,5 +150,34 @@ describe('parseZernioAccounts', () => {
     });
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({ id: 'a1', name: 'Master', phone: '+5514999998888', isActive: true, qualityRating: 'GREEN' });
+  });
+});
+
+describe('templates', () => {
+  it('parses the Zernio template list and normalizes status', () => {
+    const list = parseZernioTemplates({
+      success: true,
+      templates: [
+        { id: '1', name: 'confirmacao', status: 'PENDING', category: 'UTILITY', language: 'pt_BR', components: [{ type: 'BODY', text: 'Oi {{1}}' }] },
+        { id: '2', name: 'antigo', status: 'IN_APPEAL', category: 'marketing', language: 'pt_BR' },
+        { id: '3', name: 'sumindo', status: 'PENDING_DELETION', category: 'UTILITY', language: 'en' },
+      ],
+    });
+    expect(list.map((t) => [t.name, t.status, t.category])).toEqual([
+      ['confirmacao', 'PENDING', 'UTILITY'],
+      ['antigo', 'PENDING', 'MARKETING'],
+      ['sumindo', 'DISABLED', 'UTILITY'],
+    ]);
+    expect(normalizeZernioTemplateStatus('approved')).toBe('APPROVED');
+  });
+
+  it('lowercases component, format and button types for Zernio', () => {
+    expect(zernioTemplateComponents([
+      { type: 'HEADER', format: 'TEXT', text: 'Oi' },
+      { type: 'BUTTONS', buttons: [{ type: 'QUICK_REPLY', text: 'Sim' }] },
+    ])).toEqual([
+      { type: 'header', format: 'text', text: 'Oi' },
+      { type: 'buttons', buttons: [{ type: 'quick_reply', text: 'Sim' }] },
+    ]);
   });
 });
