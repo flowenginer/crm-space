@@ -90,9 +90,24 @@ async function downloadAndUploadMedia(
     }
     
     const mediaBuffer = await mediaResponse.arrayBuffer();
-    
-    // 3. Determine extension from mime type
-    const mimeType = mediaInfo.mime_type || 'application/octet-stream';
+    return await storeIncomingMedia(supabase, mediaBuffer, mediaInfo.mime_type, conversationId, mediaId);
+  } catch (error) {
+    console.error('[CloudAPI] Error downloading/uploading media:', error);
+    return null;
+  }
+}
+
+
+// Grava a mídia recebida no Storage e devolve a URL pública
+async function storeIncomingMedia(
+  supabase: any,
+  mediaBuffer: ArrayBuffer,
+  mimeTypeRaw: string | null | undefined,
+  conversationId: string,
+  key: string
+): Promise<string | null> {
+    // Determine extension from mime type
+    const mimeType = mimeTypeRaw || 'application/octet-stream';
     const extensionMap: Record<string, string> = {
       'audio/ogg': 'ogg',
       'audio/mpeg': 'mp3',
@@ -108,10 +123,10 @@ async function downloadAndUploadMedia(
     };
     
     let extension = extensionMap[mimeType.split(';')[0]] || mimeType.split('/')[1]?.split(';')[0] || 'bin';
-    const fileName = `${conversationId}/${Date.now()}_${mediaId}.${extension}`;
+    const safeKey = key.replace(/[^A-Za-z0-9_.-]/g, '_').slice(-60);
+    const fileName = `${conversationId}/${Date.now()}_${safeKey}.${extension}`;
     
-    // 4. Upload to Supabase Storage
-    const { data: uploadData, error: uploadError } = await supabase.storage
+    const { error: uploadError } = await supabase.storage
       .from('conversation-attachments')
       .upload(fileName, mediaBuffer, {
         contentType: mimeType,
@@ -123,17 +138,46 @@ async function downloadAndUploadMedia(
       return null;
     }
     
-    // 5. Get public URL
     const { data: { publicUrl } } = supabase.storage
       .from('conversation-attachments')
       .getPublicUrl(fileName);
     
     console.log(`[CloudAPI] Media uploaded successfully: ${publicUrl}`);
     return publicUrl;
+}
+
+// Mídia que já chega com URL pública (canal oficial via Zernio)
+async function downloadLinkAndUpload(
+  supabase: any,
+  link: string,
+  mimeType: string | undefined,
+  conversationId: string
+): Promise<string | null> {
+  try {
+    const res = await fetch(link);
+    if (!res.ok) {
+      console.error('[CloudAPI] Failed to download media link:', res.status);
+      return null;
+    }
+    const buffer = await res.arrayBuffer();
+    const type = mimeType || res.headers.get('content-type') || undefined;
+    return await storeIncomingMedia(supabase, buffer, type, conversationId, link.split('?')[0].split('/').pop() || 'media');
   } catch (error) {
-    console.error('[CloudAPI] Error downloading/uploading media:', error);
+    console.error('[CloudAPI] Error downloading media link:', error);
     return null;
   }
+}
+
+async function fetchIncomingMedia(
+  supabase: any,
+  media: any,
+  messageType: string,
+  conversationId: string,
+  accessToken: string | null | undefined
+): Promise<string | null> {
+  if (media?.link) return downloadLinkAndUpload(supabase, media.link, media.mime_type, conversationId);
+  if (media?.id && accessToken) return downloadAndUploadMedia(supabase, media.id, messageType, conversationId, accessToken);
+  return null;
 }
 
 serve(async (req) => {
@@ -509,33 +553,23 @@ async function processMessages(supabase: any, value: any) {
         break;
       case 'image':
         content = message.image?.caption || '[Imagem]';
-        if (message.image?.id && config.access_token) {
-          mediaUrl = await downloadAndUploadMedia(supabase, message.image.id, 'image', conversationId!, config.access_token);
-        }
+        mediaUrl = await fetchIncomingMedia(supabase, message.image, 'image', conversationId!, config.access_token);
         break;
       case 'audio':
         content = '[Áudio]';
-        if (message.audio?.id && config.access_token) {
-          mediaUrl = await downloadAndUploadMedia(supabase, message.audio.id, 'audio', conversationId!, config.access_token);
-        }
+        mediaUrl = await fetchIncomingMedia(supabase, message.audio, 'audio', conversationId!, config.access_token);
         break;
       case 'video':
         content = message.video?.caption || '[Vídeo]';
-        if (message.video?.id && config.access_token) {
-          mediaUrl = await downloadAndUploadMedia(supabase, message.video.id, 'video', conversationId!, config.access_token);
-        }
+        mediaUrl = await fetchIncomingMedia(supabase, message.video, 'video', conversationId!, config.access_token);
         break;
       case 'document':
         content = message.document?.filename || '[Documento]';
-        if (message.document?.id && config.access_token) {
-          mediaUrl = await downloadAndUploadMedia(supabase, message.document.id, 'document', conversationId!, config.access_token);
-        }
+        mediaUrl = await fetchIncomingMedia(supabase, message.document, 'document', conversationId!, config.access_token);
         break;
       case 'sticker':
         content = '[Sticker]';
-        if (message.sticker?.id && config.access_token) {
-          mediaUrl = await downloadAndUploadMedia(supabase, message.sticker.id, 'sticker', conversationId!, config.access_token);
-        }
+        mediaUrl = await fetchIncomingMedia(supabase, message.sticker, 'sticker', conversationId!, config.access_token);
         break;
       case 'interactive':
         // Quick reply button or list selection

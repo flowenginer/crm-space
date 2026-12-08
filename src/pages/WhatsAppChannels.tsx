@@ -26,6 +26,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { CloudAPIConnect } from '@/components/whatsapp/CloudAPIConnect';
+import { ZernioConnect } from '@/components/whatsapp/ZernioConnect';
 import { InstagramConnect } from '@/components/instagram/InstagramConnect';
 import { Instagram } from 'lucide-react';
 import { CloudAPIChannelCard } from '@/components/whatsapp/CloudAPIChannelCard';
@@ -146,6 +147,7 @@ export default function WhatsAppChannels() {
   
   // State for Cloud API Connect dialog
   const [showCloudAPIConnect, setShowCloudAPIConnect] = useState(false);
+  const [showZernioConnect, setShowZernioConnect] = useState(false);
   // State for Instagram Connect dialog
   const [showInstagramConnect, setShowInstagramConnect] = useState(false);
   
@@ -953,6 +955,13 @@ export default function WhatsAppChannels() {
                   <p className="text-xs text-muted-foreground">API Oficial Meta - Recomendado</p>
                 </div>
               </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setShowZernioConnect(true)}>
+                <Shield size={16} className="mr-2 text-blue-600" />
+                <div>
+                  <p className="font-medium text-blue-600">Canal Oficial via Zernio</p>
+                  <p className="text-xs text-muted-foreground">API Oficial pelo Zernio</p>
+                </div>
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem onClick={() => setShowInstagramConnect(true)}>
                 <Instagram size={16} className="mr-2 text-pink-600" />
@@ -1077,6 +1086,13 @@ export default function WhatsAppChannels() {
           setShowCloudAPIConnect(false);
           refetchChannels();
         }}
+      />
+
+      {/* Zernio Connect Dialog */}
+      <ZernioConnect
+        open={showZernioConnect}
+        onClose={() => setShowZernioConnect(false)}
+        onSuccess={() => refetchChannels()}
       />
 
       {/* Instagram Connect Dialog */}
