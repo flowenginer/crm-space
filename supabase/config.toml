@@ -163,3 +163,9 @@ verify_jwt = false
 
 [functions.instagram-get-token]
 verify_jwt = false
+
+[functions.zernio-connect]
+verify_jwt = false
+
+[functions.zernio-webhook]
+verify_jwt = false
