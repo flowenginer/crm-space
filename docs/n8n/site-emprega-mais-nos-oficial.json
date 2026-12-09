@@ -1,0 +1,151 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://lkxrmjqrzhaivviuuamp.supabase.co/functions/v1/whatsapp-oficial-envio",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-oficial-token",
+              "value": "COLE_O_TOKEN_AQUI"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify((() => { const d = $('Normalizar Lead').first().json.dados; const t = String(d.telefone || '').replace(/\\D/g, ''); const tel = t.length <= 11 ? '55' + t : t; const jovem = d.origem === 'Próprio jovem'; const primeiro = String((jovem ? d.nome_jovem : d.resp_nome) || d.nome_jovem || '').trim().split(/\\s+/)[0] || 'tudo bem'; const idade = d.idade_jovem ? (/anos/i.test(d.idade_jovem) ? d.idade_jovem : d.idade_jovem + ' anos') : ''; const resp = jovem ? 'Próprio jovem' : [d.resp_nome, d.resp_relacao].filter(Boolean).join(' | '); return { modo: 'template', channelId: '88b12315-f3dc-4249-a6fd-eaea4642499c', telefone: tel, contact_id: $('Criar Conversa1').first().json.contact_id, template: { name: 'inscricao_concluida', language: 'pt_BR', params: [primeiro, d.nome_jovem, idade, d.experiencia, d.dificuldade, d.bairro, resp] } }; })()) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        0,
+        0
+      ],
+      "name": "Oficial: enviar template",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "oficial-ok",
+              "leftValue": "={{ $json.oficial }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        260,
+        0
+      ],
+      "name": "Enviou pelo oficial?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://lkxrmjqrzhaivviuuamp.supabase.co/functions/v1/whatsapp-oficial-envio",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-oficial-token",
+              "value": "COLE_O_TOKEN_AQUI"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify((() => { const d = $('Normalizar Lead').first().json.dados; const t = String(d.telefone || '').replace(/\\D/g, ''); const tel = t.length <= 11 ? '55' + t : t; const jovem = d.origem === 'Próprio jovem'; const primeiro = String((jovem ? d.nome_jovem : d.resp_nome) || d.nome_jovem || '').trim().split(/\\s+/)[0] || 'tudo bem'; const idade = d.idade_jovem ? (/anos/i.test(d.idade_jovem) ? d.idade_jovem : d.idade_jovem + ' anos') : ''; const resp = jovem ? 'Próprio jovem' : [d.resp_nome, d.resp_relacao].filter(Boolean).join(' | '); return { modo: 'template', channelId: '88b12315-f3dc-4249-a6fd-eaea4642499c', telefone: tel, template: { name: 'inscricao_concluida', language: 'pt_BR', params: [primeiro, d.nome_jovem, idade, d.experiencia, d.dificuldade, d.bairro, resp] } }; })()) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        0,
+        250
+      ],
+      "name": "Oficial: template (lead existente)",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "oficial-ok",
+              "leftValue": "={{ $json.oficial }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        260,
+        250
+      ],
+      "name": "Enviou pelo oficial? (lead existente)"
+    }
+  ],
+  "connections": {
+    "Oficial: template (lead existente)": {
+      "main": [
+        [
+          {
+            "node": "Enviou pelo oficial? (lead existente)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
