@@ -169,3 +169,6 @@ verify_jwt = false
 
 [functions.zernio-webhook]
 verify_jwt = false
+
+[functions.whatsapp-oficial-envio]
+verify_jwt = false

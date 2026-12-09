@@ -1,0 +1,90 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://lkxrmjqrzhaivviuuamp.supabase.co/functions/v1/whatsapp-oficial-envio",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "x-oficial-token",
+              "value": "COLE_O_TOKEN_AQUI"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ modo: 'texto', channelId: '88b12315-f3dc-4249-a6fd-eaea4642499c', telefone: $json.telefone, contact_id: $('Dados da conversa').first().json.contact_id || undefined, texto: $json.content, abertura: String($('Dados da conversa').first().json.texto || '').startsWith('[SISTEMA] Lead novo') }) }}",
+        "options": {
+          "timeout": 20000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1500
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        0,
+        0
+      ],
+      "name": "Oficial: enviar texto",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "oficial-ok",
+              "leftValue": "={{ $json.oficial }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        260,
+        0
+      ],
+      "name": "Enviou pelo oficial?"
+    }
+  ],
+  "connections": {
+    "Oficial: enviar texto": {
+      "main": [
+        [
+          {
+            "node": "Enviou pelo oficial?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
