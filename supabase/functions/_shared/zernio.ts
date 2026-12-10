@@ -164,6 +164,17 @@ function eventTimestampSeconds(event: any): string {
   return String(Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 1000));
 }
 
+// Mídia recebida vem com link relativo e protegido (/api/v1/whatsapp/media/<id>?accountId=...).
+// Devolve a URL completa e se ela precisa da chave do Zernio para baixar.
+export function resolveZernioMediaUrl(url: string | null | undefined): { url: string; needsAuth: boolean } | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) {
+    return { url, needsAuth: /^https?:\/\/([a-z0-9-]+\.)?zernio\.com\//i.test(url) };
+  }
+  const origin = new URL(ZERNIO_API_URL).origin;
+  return { url: origin + (url.startsWith('/') ? url : `/${url}`), needsAuth: true };
+}
+
 export function zernioMessageIds(message: any): string[] {
   const ids = [message?.platformMessageId, message?.id, message?.messageId]
     .filter((v) => typeof v === 'string' && v.length > 0);

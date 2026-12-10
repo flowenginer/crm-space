@@ -6,6 +6,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   brPhoneVariants,
   digitsOnly,
+  resolveZernioMediaUrl,
   verifyZernioSignature,
   zernioPhoneNumberId,
   zernioReceivedToCloudApiValue,
@@ -16,6 +17,50 @@ const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-zernio-signature',
 };
+
+const MEDIA_KINDS = ['image', 'audio', 'video', 'document', 'sticker'];
+const EXT: Record<string, string> = {
+  'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr',
+  'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+  'video/mp4': 'mp4', 'video/3gpp': '3gp', 'application/pdf': 'pdf',
+};
+
+// O link de mídia do Zernio é relativo e exige a chave da API. Baixa aqui com a chave,
+// guarda no Storage e troca o link por uma URL pública que o cloudapi-webhook consegue ler.
+async function rehostZernioMedia(supabase: any, value: any, apiKey: string, channelId: string) {
+  const msg = value?.messages?.[0];
+  const kind = MEDIA_KINDS.find((k) => msg?.[k]?.link);
+  if (!kind) return;
+  const media = msg[kind];
+  const resolved = resolveZernioMediaUrl(media.link);
+  if (!resolved) return;
+  try {
+    const res = await fetch(resolved.url, {
+      headers: resolved.needsAuth ? { Authorization: `Bearer ${apiKey}` } : {},
+    });
+    if (!res.ok) {
+      console.error('[zernio-webhook] Media download failed:', res.status, resolved.url);
+      return;
+    }
+    const mime = (media.mime_type || res.headers.get('content-type') || 'application/octet-stream') as string;
+    const base = mime.split(';')[0].trim();
+    const ext = EXT[base] || base.split('/')[1] || 'bin';
+    const key = String(msg.id || Date.now()).replace(/[^A-Za-z0-9_.-]/g, '_').slice(-60);
+    const path = `zernio/${channelId}/${Date.now()}_${key}.${ext}`;
+    const { error } = await supabase.storage
+      .from('conversation-attachments')
+      .upload(path, await res.arrayBuffer(), { contentType: mime, cacheControl: '3600' });
+    if (error) {
+      console.error('[zernio-webhook] Media upload failed:', error);
+      return;
+    }
+    const { data: { publicUrl } } = supabase.storage.from('conversation-attachments').getPublicUrl(path);
+    media.link = publicUrl;
+    if (!media.mime_type) media.mime_type = mime;
+  } catch (error) {
+    console.error('[zernio-webhook] Media rehost error:', error);
+  }
+}
 
 const ok = (body: unknown = { success: true }, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -35,7 +80,7 @@ serve(async (req) => {
 
     const { data: zc } = await supabase
       .from('zernio_configs')
-      .select('channel_id, account_id, webhook_secret')
+      .select('channel_id, account_id, webhook_secret, api_key')
       .eq('channel_id', channelId)
       .eq('is_active', true)
       .maybeSingle();
@@ -59,6 +104,7 @@ serve(async (req) => {
 
     if (event?.event === 'message.received') {
       value = zernioReceivedToCloudApiValue(event, phoneNumberId);
+      if (value && zc.api_key) await rehostZernioMedia(supabase, value, zc.api_key, zc.channel_id);
       // Guarda a conversa do Zernio para responder a este número
       const zConversationId = event?.message?.conversationId || event?.conversation?.id;
       const from = digitsOnly(event?.message?.sender?.phoneNumber || event?.message?.sender?.id);
