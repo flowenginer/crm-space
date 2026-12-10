@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { shouldTriggerDistribution } from "../_shared/lead-distribution-decision.ts";
+import { buildReactionConversationUpdate } from "../_shared/reaction-conversation-update.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -90,24 +92,9 @@ async function downloadAndUploadMedia(
     }
     
     const mediaBuffer = await mediaResponse.arrayBuffer();
-    return await storeIncomingMedia(supabase, mediaBuffer, mediaInfo.mime_type, conversationId, mediaId);
-  } catch (error) {
-    console.error('[CloudAPI] Error downloading/uploading media:', error);
-    return null;
-  }
-}
-
-
-// Grava a mídia recebida no Storage e devolve a URL pública
-async function storeIncomingMedia(
-  supabase: any,
-  mediaBuffer: ArrayBuffer,
-  mimeTypeRaw: string | null | undefined,
-  conversationId: string,
-  key: string
-): Promise<string | null> {
-    // Determine extension from mime type
-    const mimeType = mimeTypeRaw || 'application/octet-stream';
+    
+    // 3. Determine extension from mime type
+    const mimeType = mediaInfo.mime_type || 'application/octet-stream';
     const extensionMap: Record<string, string> = {
       'audio/ogg': 'ogg',
       'audio/mpeg': 'mp3',
@@ -123,10 +110,10 @@ async function storeIncomingMedia(
     };
     
     let extension = extensionMap[mimeType.split(';')[0]] || mimeType.split('/')[1]?.split(';')[0] || 'bin';
-    const safeKey = key.replace(/[^A-Za-z0-9_.-]/g, '_').slice(-60);
-    const fileName = `${conversationId}/${Date.now()}_${safeKey}.${extension}`;
+    const fileName = `${conversationId}/${Date.now()}_${mediaId}.${extension}`;
     
-    const { error: uploadError } = await supabase.storage
+    // 4. Upload to Supabase Storage
+    const { data: uploadData, error: uploadError } = await supabase.storage
       .from('conversation-attachments')
       .upload(fileName, mediaBuffer, {
         contentType: mimeType,
@@ -138,13 +125,19 @@ async function storeIncomingMedia(
       return null;
     }
     
+    // 5. Get public URL
     const { data: { publicUrl } } = supabase.storage
       .from('conversation-attachments')
       .getPublicUrl(fileName);
     
     console.log(`[CloudAPI] Media uploaded successfully: ${publicUrl}`);
     return publicUrl;
+  } catch (error) {
+    console.error('[CloudAPI] Error downloading/uploading media:', error);
+    return null;
+  }
 }
+
 
 // Mídia que já chega com URL pública (canal oficial via Zernio)
 async function downloadLinkAndUpload(
@@ -159,9 +152,26 @@ async function downloadLinkAndUpload(
       console.error('[CloudAPI] Failed to download media link:', res.status);
       return null;
     }
-    const buffer = await res.arrayBuffer();
-    const type = mimeType || res.headers.get('content-type') || undefined;
-    return await storeIncomingMedia(supabase, buffer, type, conversationId, link.split('?')[0].split('/').pop() || 'media');
+    const mime = (mimeType || res.headers.get('content-type') || 'application/octet-stream').toString();
+    const base = mime.split(';')[0].trim();
+    const extMap: Record<string, string> = {
+      'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/amr': 'amr', 'audio/aac': 'aac',
+      'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',
+      'video/mp4': 'mp4', 'video/3gpp': '3gp', 'application/pdf': 'pdf',
+    };
+    const ext = extMap[base] || base.split('/')[1] || 'bin';
+    const key = (link.split('?')[0].split('/').pop() || 'media').replace(/\.[A-Za-z0-9]+$/, '').replace(/[^A-Za-z0-9_-]/g, '_').slice(-60);
+    const fileName = `${conversationId}/${Date.now()}_${key}.${ext}`;
+    const { error: uploadError } = await supabase.storage
+      .from('conversation-attachments')
+      .upload(fileName, await res.arrayBuffer(), { contentType: mime, cacheControl: '3600' });
+    if (uploadError) {
+      console.error('[CloudAPI] Upload error (link):', uploadError);
+      return null;
+    }
+    const { data: { publicUrl } } = supabase.storage.from('conversation-attachments').getPublicUrl(fileName);
+    console.log(`[CloudAPI] Media (link) uploaded successfully: ${publicUrl}`);
+    return publicUrl;
   } catch (error) {
     console.error('[CloudAPI] Error downloading media link:', error);
     return null;
@@ -721,6 +731,15 @@ async function processMessages(supabase: any, value: any) {
       }
     }
 
+    // Linha de base da conversa ANTES do insert. O trigger update_last_client_message_at
+    // dispara no INSERT gravando created_at (= agora); numa reentrega antiga isso abriria
+    // a janela de 24h indevidamente. Guardamos o estado anterior para poder restaurar.
+    const { data: convBaseline } = await supabase
+      .from('conversations')
+      .select('last_message_at, last_client_message_at, last_message_preview, last_message_is_from_me')
+      .eq('id', conversationId)
+      .single();
+
     // Check idempotency - prevent duplicate inserts from repeated webhooks
     const { data: existingMsg } = await supabase
       .from('messages')
@@ -791,16 +810,46 @@ async function processMessages(supabase: any, value: any) {
     // Update conversation - incrementar unread_count usando SQL direto
     await supabase.rpc('increment_unread', { conv_id: conversationId });
 
-    // Atualizar outros campos da conversa (incluindo last_client_message_at para abrir janela 24h)
+    // Guarda de monotonicidade: a Meta reentrega webhooks antigos (fila de retry apos
+    // indisponibilidade). Sem esta guarda, o replay de uma mensagem velha gravava seu
+    // timestamp por cima e fechava a janela de 24h de uma conversa em que o cliente
+    // acabou de falar. Timestamp de conversa so anda para frente, nunca para tras.
+    const messageTime = timestamp.getTime();
+    const isNewerThanLastMessage = !convBaseline?.last_message_at
+      || messageTime > new Date(convBaseline.last_message_at).getTime();
+    const isNewerThanLastClientMessage = !convBaseline?.last_client_message_at
+      || messageTime > new Date(convBaseline.last_client_message_at).getTime();
+
+    // Sempre gravamos valor explicito: o novo (mensagem mais recente) ou a linha de base
+    // (reentrega antiga), o que tambem desfaz a gravacao que o trigger fez no INSERT.
+    const conversationUpdate: Record<string, unknown> = { is_unread: true };
+
+    if (isNewerThanLastMessage) {
+      conversationUpdate.last_message_at = timestamp.toISOString();
+      conversationUpdate.last_message_preview = content.substring(0, 100);
+      conversationUpdate.last_message_is_from_me = false;
+    } else {
+      conversationUpdate.last_message_at = convBaseline?.last_message_at;
+      conversationUpdate.last_message_preview = convBaseline?.last_message_preview;
+      conversationUpdate.last_message_is_from_me = convBaseline?.last_message_is_from_me;
+    }
+
+    conversationUpdate.last_client_message_at = isNewerThanLastClientMessage
+      ? timestamp.toISOString() // Abre janela de 24 horas
+      : convBaseline?.last_client_message_at;
+
+    if (!isNewerThanLastMessage || !isNewerThanLastClientMessage) {
+      console.log('[CloudAPI] ⏪ Reentrega antiga detectada, restaurando timestamps da conversa:', {
+        whatsapp_message_id: message.id,
+        message_timestamp: timestamp.toISOString(),
+        baseline_last_message_at: convBaseline?.last_message_at,
+        baseline_last_client_message_at: convBaseline?.last_client_message_at,
+      });
+    }
+
     const { data: conversationData } = await supabase
       .from('conversations')
-      .update({
-        last_message_at: timestamp.toISOString(),
-        last_message_preview: content.substring(0, 100),
-        last_message_is_from_me: false,
-        is_unread: true,
-        last_client_message_at: timestamp.toISOString(), // Abre janela de 24 horas
-      })
+      .update(conversationUpdate)
       .eq('id', conversationId)
       .select('department_id, assigned_to, status, priority, unread_count, created_at')
       .single();
@@ -957,6 +1006,60 @@ async function processMessages(supabase: any, value: any) {
         console.log('[CloudAPI] ✅ First message automation check completed');
       } catch (flowError) {
         console.error('[CloudAPI] ⚠️ Error triggering first_message automation:', flowError);
+      }
+    }
+
+    // ============================================================
+    // TRIGGER LEAD DISTRIBUTION (rodizio) - conversa nova
+    // Ver docs/spec-distribuicao-automatica-leads.md secao 5 (Opcao A) e 7.1 (R5)
+    // ============================================================
+    if (isNewConversation && conversationId) {
+      try {
+        const { data: distributionSettings, error: distributionSettingsError } = await supabase
+          .from('company_settings')
+          .select('lead_distribution_enabled, lead_distribution_department_id')
+          .eq('tenant_id', config.tenant_id)
+          .maybeSingle();
+
+        if (distributionSettingsError) {
+          console.error('[CloudAPI] ⚠️ Error fetching lead distribution settings:', distributionSettingsError);
+        } else {
+          const decision = shouldTriggerDistribution({
+            isNewConversation,
+            conversationDepartmentId: channelDepartmentId,
+            distributionEnabled: distributionSettings?.lead_distribution_enabled === true,
+            distributionDepartmentId: distributionSettings?.lead_distribution_department_id ?? null,
+          });
+
+          if (!decision.shouldTrigger) {
+            console.log(`[CloudAPI] Lead distribution not triggered: ${decision.reason}`);
+          } else {
+            console.log('[CloudAPI] 🎯 Triggering lead distribution (rodizio)...');
+
+            // Fire-and-forget (risco R1): a distribuicao nao pode atrasar o
+            // webhook nem derrubar o recebimento da mensagem se falhar.
+            const distributionPromise = supabase.functions
+              .invoke('distribute-lead', { body: { contact_id: contactId } })
+              .then((result: { error?: unknown } | null) => {
+                if (result?.error) {
+                  console.error('[CloudAPI] ⚠️ Lead distribution returned an error:', result.error);
+                } else {
+                  console.log('[CloudAPI] ✅ Lead distribution invoked successfully');
+                }
+              })
+              .catch((distributionError: unknown) => {
+                console.error('[CloudAPI] ⚠️ Error invoking lead distribution:', distributionError);
+              });
+
+            const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil: (p: Promise<unknown>) => void } }).EdgeRuntime;
+            if (edgeRuntime) {
+              edgeRuntime.waitUntil(distributionPromise);
+            }
+            // Sem EdgeRuntime disponivel: a promise segue sem await, best-effort.
+          }
+        }
+      } catch (distributionError) {
+        console.error('[CloudAPI] ⚠️ Error triggering lead distribution:', distributionError);
       }
     }
 
@@ -1392,6 +1495,9 @@ async function processReaction(supabase: any, message: any, from: string, tenant
   
   // Use contact_id as the user_id for reactions from contacts
   const reactionUserId = targetMessage.contact_id;
+  const alreadyHadSameReaction = currentReactions.some(
+    (r: any) => r.from_contact === true && r.user_id === reactionUserId && r.emoji === emoji
+  );
 
   if (!emoji) {
     // Empty emoji = remove reaction from this user
@@ -1433,7 +1539,65 @@ async function processReaction(supabase: any, message: any, from: string, tenant
     console.error('[CloudAPI] ❌ Error updating reactions:', updateError.message);
   } else {
     console.log('[CloudAPI] ✅ Reactions updated successfully, total:', currentReactions.length);
+    await bumpConversationForReaction(
+      supabase,
+      targetMessage.conversation_id,
+      emoji,
+      new Date(parseInt(message.timestamp) * 1000),
+      alreadyHadSameReaction,
+    );
   }
+}
+
+// Sobe a conversa na lista como mensagem recebida. Falha aqui nao desfaz a reacao ja gravada.
+async function bumpConversationForReaction(
+  supabase: any,
+  conversationId: string | null,
+  emoji: string,
+  reactionTime: Date,
+  alreadyHadSameReaction: boolean,
+) {
+  if (!conversationId) return;
+
+  const { data: conversation, error: readError } = await supabase
+    .from('conversations')
+    .select('last_message_at')
+    .eq('id', conversationId)
+    .single();
+
+  if (readError) {
+    console.error('[CloudAPI] ❌ Error reading conversation for reaction:', conversationId, readError.message);
+    return;
+  }
+
+  const conversationUpdate = buildReactionConversationUpdate({
+    emoji,
+    reactionTime,
+    lastMessageAt: conversation?.last_message_at,
+    alreadyHadSameReaction,
+  });
+
+  if (!conversationUpdate) {
+    console.log('[CloudAPI] Reaction does not bump conversation:', conversationId);
+    return;
+  }
+
+  const { error: bumpError } = await supabase
+    .from('conversations')
+    .update(conversationUpdate)
+    .eq('id', conversationId);
+
+  if (bumpError) {
+    console.error('[CloudAPI] ❌ Error bumping conversation for reaction:', conversationId, bumpError.message);
+    return;
+  }
+
+  const { error: unreadError } = await supabase.rpc('increment_unread', { conv_id: conversationId });
+  if (unreadError) {
+    console.error('[CloudAPI] ❌ Error incrementing unread for reaction:', conversationId, unreadError.message);
+  }
+
+  console.log('[CloudAPI] ✅ Conversation bumped by reaction:', conversationId);
 }
 
 // Helper function to update call permission status for a contact
