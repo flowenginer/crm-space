@@ -130,7 +130,15 @@ export function useAuth() {
           setTenantId(profileData.tenant_id);
           const tenantData = await fetchTenant(profileData.tenant_id);
 
-          if (tenantData && tenantData.is_active === false) {
+          // Liberação só para deploys de preview: a variável VITE_PREVIEW_ALLOWED_TENANTS
+          // (IDs separados por vírgula) é configurada apenas no ambiente Preview da Vercel.
+          const previewAllowedTenants = (import.meta.env.VITE_PREVIEW_ALLOWED_TENANTS || '')
+            .split(',')
+            .map((id: string) => id.trim())
+            .filter(Boolean);
+          const allowedInPreview = previewAllowedTenants.includes(profileData.tenant_id);
+
+          if (tenantData && tenantData.is_active === false && !allowedInPreview) {
             console.log('[useAuth] Tenant is deactivated, logging out');
             fetchingRef.current = null;
             loadedRef.current = null;
